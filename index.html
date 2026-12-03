@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tela ao vivo</title>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<style>
+:root{--bg:#1c1530;--texto:#efeafb;--suave:#a79cc4;--destaque:#ffc857}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;background:var(--bg);color:var(--texto);font:16px/1.5 "Segoe UI",system-ui,sans-serif;display:grid;justify-items:center;align-content:start;padding:24px}
+main{width:min(1100px,100%)}
+h1{font-size:1.5rem;margin:0 0 4px}
+#aviso{color:var(--suave);margin:0 0 16px;display:flex;align-items:center;gap:8px}
+#aviso::before{content:"";flex:none;width:10px;height:10px;border-radius:50%;background:var(--suave)}
+#aviso.ao-vivo{color:var(--texto)}
+#aviso.ao-vivo::before{background:#ff5d6c;animation:pulsa 1.4s ease-in-out infinite}
+button{font:inherit;font-weight:600;padding:10px 18px;border:0;border-radius:8px;background:var(--destaque);color:#2a1d00;cursor:pointer;margin-right:8px}
+button:focus-visible,video:focus-visible{outline:3px solid var(--texto);outline-offset:2px}
+video{display:block;width:100%;max-height:80vh;margin-top:16px;border-radius:12px;background:#000}
+#stats{white-space:pre-line;color:var(--suave);font-size:.9rem;margin:-8px 0 16px;min-height:1.4em}
+label{display:inline-flex;align-items:center;gap:8px;margin:0 12px 8px 0;color:var(--suave)}
+select{font:inherit;padding:8px 10px;border-radius:8px;border:1px solid var(--suave);background:#2a2145;color:var(--texto)}
+[hidden]{display:none!important}
+@keyframes pulsa{50%{opacity:.35}}
+@media (prefers-reduced-motion:reduce){#aviso.ao-vivo::before{animation:none}}
+</style>
+</head>
+<body>
+<main>
+  <h1 id="titulo">Tela ao vivo</h1>
+  <p id="aviso"></p>
+  <p id="stats"></p>
+  <label id="qual" hidden>Qualidade
+    <select id="qualidade">
+      <option value="720,30,1500000">720p, 30 fps, 1,5 Mb/s (leve)</option>
+      <option value="1080,30,6000000" selected>1080p, 30 fps, 6 Mb/s</option>
+      <option value="1080,60,12000000">1080p, 60 fps, 12 Mb/s</option>
+      <option value="1080,60,20000000">1080p, 60 fps, 20 Mb/s (máxima)</option>
+    </select>
+  </label>
+  <label id="prio" hidden>Prioridade
+    <select id="prioridade">
+      <option value="">Equilibrado (padrão)</option>
+      <option value="motion">Fluidez (jogos)</option>
+      <option value="detail">Nitidez (imagem parada)</option>
+    </select>
+  </label>
+  <button id="btn" hidden>Compartilhar tela</button>
+  <button id="som" hidden>Ativar som</button>
+  <video id="v" autoplay playsinline muted controls hidden></video>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const v = $('v');
+const q = new URLSearchParams(location.search);
+const sala = (q.get('sala') || '').replace(/[^a-z0-9]/gi, '');
+const idPeer = 'tela-' + sala;
+// Teste: acrescente &semrelay=1 nos DOIS links para impedir o uso de servidor de retransmissão.
+const opcoes = q.get('semrelay') === '1'
+  ? { config: { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] } }
+  : {};
+const aviso = (texto, aoVivo) => {
+  $('aviso').textContent = texto;
+  $('aviso').classList.toggle('ao-vivo', !!aoVivo);
+};
+
+if (!sala) aviso('Link inválido. Use o comando /tela no Discord para gerar um.');
+else if (q.get('host') === '1') transmitir();
+else assistir();
+
+function transmitir() {
+  $('titulo').textContent = 'Sua transmissão';
+  const peer = new Peer(idPeer, opcoes);
+  const conexoes = new Set();
+  const chamadas = new Set();
+  let stream = null;
+  let qualidade = { bitrate: 6000000, fps: 30 };
+
+  const chamar = (destino) => {
+    const call = peer.call(destino, stream);
+    const limitar = () => {
+      call.peerConnection?.getSenders().forEach((s) => {
+        if (s.track?.kind !== 'video') return;
+        const p = s.getParameters();
+        if (!p.encodings?.length) p.encodings = [{}];
+        p.encodings[0].maxBitrate = qualidade.bitrate;
+        p.encodings[0].maxFramerate = qualidade.fps;
+        s.setParameters(p).catch(() => {});
+      });
+    };
+    [1000, 3000, 6000, 10000].forEach((ms) => setTimeout(limitar, ms));
+    chamadas.add(call);
+    call.on('close', () => chamadas.delete(call));
+  };
+
+  const atualiza = () => {
+    if (!stream) return;
+    const n = conexoes.size;
+    aviso(`Ao vivo: ${n} ${n === 1 ? 'pessoa assistindo' : 'pessoas assistindo'}`, true);
+  };
+
+  peer.on('open', () => {
+    $('btn').hidden = false;
+    $('qual').hidden = false;
+    $('prio').hidden = false;
+    aviso('Sala pronta. Clique para escolher o que transmitir.');
+  });
+  peer.on('error', (e) =>
+    aviso(e.type === 'unavailable-id' ? 'Esta sala já está aberta em outra aba.' : 'Erro de conexão: ' + e.type)
+  );
+  peer.on('connection', (c) => {
+    c.on('open', () => {
+      conexoes.add(c);
+      if (stream) chamar(c.peer);
+      atualiza();
+    });
+    c.on('close', () => { conexoes.delete(c); atualiza(); });
+  });
+
+  const motivos = { none: 'nenhum', cpu: 'processador', bandwidth: 'banda da rede', other: 'outro' };
+  let anterior = null;
+  setInterval(async () => {
+    const call = [...chamadas].find((c) => c.open && c.peerConnection);
+    if (!stream || !call) { $('stats').textContent = ''; anterior = null; return; }
+    try {
+      const rel = await call.peerConnection.getStats();
+      let r, remoto, par;
+      rel.forEach((x) => {
+        if (x.type === 'outbound-rtp' && x.kind === 'video') r = x;
+        if (x.type === 'remote-inbound-rtp' && x.kind === 'video') remoto = x;
+        if (x.type === 'candidate-pair' && x.nominated && x.state === 'succeeded') par = x;
+      });
+      if (!r) return;
+      const mbps = anterior ? ((r.bytesSent - anterior.b) * 8) / ((r.timestamp - anterior.t) * 1000) : 0;
+      anterior = { b: r.bytesSent, t: r.timestamp };
+      let rede = '';
+      if (par) {
+        const tipo = (id) => rel.get(id)?.candidateType;
+        const relay = tipo(par.localCandidateId) === 'relay' || tipo(par.remoteCandidateId) === 'relay';
+        const local = tipo(par.localCandidateId) === 'host' && tipo(par.remoteCandidateId) === 'host';
+        const ping = Math.round((par.currentRoundTripTime || 0) * 1000);
+        const perda = Math.round((remoto?.fractionLost || 0) * 100);
+        const est = ((par.availableOutgoingBitrate || 0) / 1e6).toFixed(1);
+        rede = `\nRede até o amigo: ping ${ping} ms, perda ${perda}%, estimativa ${est} Mb/s, conexão ${relay ? 'via servidor (lenta)' : local ? 'direta, rede local' : 'direta, pela internet'}`;
+      }
+      $('stats').textContent =
+        `Enviando ${r.frameWidth}x${r.frameHeight} a ${Math.round(r.framesPerSecond || 0)} fps, ` +
+        `${mbps.toFixed(1)} Mb/s. Limitado por: ${motivos[r.qualityLimitationReason] || 'nenhum'}` + rede;
+    } catch {}
+  }, 2000);
+
+  $('btn').onclick = async () => {
+    const [altura, fps, bitrate] = $('qualidade').value.split(',').map(Number);
+    qualidade = { bitrate, fps };
+    try {
+      stream = await navigator.mediaDevices.getDisplayMedia({
+        video: { height: { ideal: altura, max: altura }, frameRate: { ideal: fps, max: fps } },
+        audio: true,
+      });
+    } catch {
+      return; // você cancelou a escolha da tela
+    }
+    stream.getVideoTracks()[0].contentHint = $('prioridade').value;
+    conexoes.forEach((c) => chamar(c.peer));
+    atualiza();
+    stream.getVideoTracks()[0].onended = () => {
+      stream = null;
+      v.hidden = true;
+      aviso('Transmissão encerrada. Clique para transmitir de novo.');
+    };
+  };
+}
+
+// Pede ao navegador de quem transmite que comece com uma estimativa de banda maior (4 Mb/s),
+// em vez de subir devagar a partir de 0,3 Mb/s. Se a rede não aguentar, ele reduz sozinho.
+function comBandaInicial(sdp) {
+  try {
+    const kbps = 4000;
+    const linhas = sdp.split('\r\n');
+    const codecs = new Set(linhas.map((l) => l.match(/^a=rtpmap:(\d+) (?:VP8|VP9|H264|AV1)\//)?.[1]).filter(Boolean));
+    const comFmtp = new Set(linhas.map((l) => l.match(/^a=fmtp:(\d+) /)?.[1]).filter(Boolean));
+    const saida = [];
+    for (const l of linhas) {
+      const f = l.match(/^a=fmtp:(\d+) /)?.[1];
+      saida.push(f && codecs.has(f) ? `${l};x-google-start-bitrate=${kbps}` : l);
+      const r = l.match(/^a=rtpmap:(\d+) /)?.[1];
+      if (r && codecs.has(r) && !comFmtp.has(r)) saida.push(`a=fmtp:${r} x-google-start-bitrate=${kbps}`);
+    }
+    return saida.join('\r\n');
+  } catch {
+    return sdp;
+  }
+}
+
+function assistir() {
+  const peer = new Peer(opcoes);
+  let timer;
+  const tentarDeNovo = () => { clearTimeout(timer); timer = setTimeout(conectar, 3000); };
+
+  function conectar() {
+    const c = peer.connect(idPeer);
+    c.on('open', () => aviso('Conectado. Esperando a transmissão começar...'));
+    c.on('close', () => {
+      v.hidden = true;
+      $('som').hidden = true;
+      aviso('Transmissão encerrada. Reconectando...');
+      tentarDeNovo();
+    });
+  }
+
+  peer.on('open', conectar);
+  peer.on('call', (call) => {
+    call.answer(undefined, { sdpTransform: comBandaInicial });
+    call.on('stream', (s) => {
+      v.srcObject = s;
+      v.hidden = false;
+      $('som').hidden = s.getAudioTracks().length === 0;
+      aviso('Ao vivo', true);
+    });
+  });
+  peer.on('error', (e) => {
+    if (e.type === 'peer-unavailable') {
+      aviso('Esperando o anfitrião abrir a sala...');
+      tentarDeNovo();
+    } else {
+      aviso('Erro de conexão: ' + e.type);
+    }
+  });
+
+  $('som').onclick = () => { v.muted = false; $('som').hidden = true; };
+}
+</script>
+</body>
+</html>
