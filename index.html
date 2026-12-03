@@ -56,10 +56,16 @@ const v = $('v');
 const q = new URLSearchParams(location.search);
 const sala = (q.get('sala') || '').replace(/[^a-z0-9]/gi, '');
 const idPeer = 'tela-' + sala;
-// Teste: acrescente &semrelay=1 nos DOIS links para impedir o uso de servidor de retransmissão.
-const opcoes = q.get('semrelay') === '1'
-  ? { config: { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] } }
-  : {};
+// Modo direto: usa STUN apenas para descobrir o endereço público.
+// Sem servidor TURN, a mídia não é retransmitida por um intermediário.
+const opcoes = {
+  config: {
+    iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
+    bundlePolicy: 'max-bundle',
+    rtcpMuxPolicy: 'require',
+    iceCandidatePoolSize: 4,
+  },
+};
 const aviso = (texto, aoVivo) => {
   $('aviso').textContent = texto;
   $('aviso').classList.toggle('ao-vivo', !!aoVivo);
@@ -142,7 +148,7 @@ function transmitir() {
         const ping = Math.round((par.currentRoundTripTime || 0) * 1000);
         const perda = Math.round((remoto?.fractionLost || 0) * 100);
         const est = ((par.availableOutgoingBitrate || 0) / 1e6).toFixed(1);
-        rede = `\nRede até o amigo: ping ${ping} ms, perda ${perda}%, estimativa ${est} Mb/s, conexão ${relay ? 'via servidor (lenta)' : local ? 'direta, rede local' : 'direta, pela internet'}`;
+        rede = `\nRede até o amigo: ping ${ping} ms, perda ${perda}%, estimativa ${est} Mb/s, mídia ${relay ? 'relay detectado (verifique a configuração)' : local ? 'direta na rede local' : 'direta pela internet'}`;
       }
       $('stats').textContent =
         `Enviando ${r.frameWidth}x${r.frameHeight} a ${Math.round(r.framesPerSecond || 0)} fps, ` +
