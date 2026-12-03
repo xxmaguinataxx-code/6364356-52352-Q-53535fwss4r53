@@ -33,10 +33,13 @@ select{font:inherit;padding:8px 10px;border-radius:8px;border:1px solid var(--su
   <p id="stats"></p>
   <label id="qual" hidden>Qualidade
     <select id="qualidade">
-      <option value="720,30,1500000">720p, 30 fps, 1,5 Mb/s (leve)</option>
-      <option value="1080,30,6000000" selected>1080p, 30 fps, 6 Mb/s</option>
-      <option value="1080,60,12000000">1080p, 60 fps, 12 Mb/s</option>
-      <option value="1080,60,20000000">1080p, 60 fps, 20 Mb/s (máxima)</option>
+      <option value="720,30,1500000">720p, 30 fps, 1,5 Mb/s (mais leve)</option>
+      <option value="720,60,4500000">720p, 60 fps, 4,5 Mb/s (fluidez com menos banda)</option>
+      <option value="1080,30,6000000">1080p, 30 fps, 6 Mb/s (texto/nitidez)</option>
+      <option value="1080,60,8000000" selected>1080p, 60 fps, 8 Mb/s (equilibrado)</option>
+      <option value="1080,60,12000000">1080p, 60 fps, 12 Mb/s (rede rápida)</option>
+      <option value="1080,60,20000000">1080p, 60 fps, 20 Mb/s (máxima; exige upload forte)</option>
+      <option value="1080,60,25000000">1080p, 60 fps, até 25 Mb/s (teto; rede muito rápida)</option>
     </select>
   </label>
   <label id="prio" hidden>Prioridade
@@ -56,16 +59,9 @@ const v = $('v');
 const q = new URLSearchParams(location.search);
 const sala = (q.get('sala') || '').replace(/[^a-z0-9]/gi, '');
 const idPeer = 'tela-' + sala;
-// Modo direto: usa STUN apenas para descobrir o endereço público.
-// Sem servidor TURN, a mídia não é retransmitida por um intermediário.
-const opcoes = {
-  config: {
-    iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
-    bundlePolicy: 'max-bundle',
-    rtcpMuxPolicy: 'require',
-    iceCandidatePoolSize: 4,
-  },
-};
+// Deixe o PeerJS usar sua configuração ICE padrão: WebRTC tenta caminho
+// direto primeiro e pode recorrer a TURN se NAT/firewall impedir o P2P.
+const opcoes = {};
 const aviso = (texto, aoVivo) => {
   $('aviso').textContent = texto;
   $('aviso').classList.toggle('ao-vivo', !!aoVivo);
@@ -92,6 +88,9 @@ function transmitir() {
         if (!p.encodings?.length) p.encodings = [{}];
         p.encodings[0].maxBitrate = qualidade.bitrate;
         p.encodings[0].maxFramerate = qualidade.fps;
+        // Sob congestionamento, reduzir resolução antes de descartar quadros,
+        // priorizando a fluidez da transmissão (suportado pelos navegadores compatíveis).
+        p.degradationPreference = 'maintain-framerate';
         s.setParameters(p).catch(() => {});
       });
     };
@@ -206,7 +205,7 @@ function assistir() {
 
   function conectar() {
     const c = peer.connect(idPeer);
-    c.on('open', () => aviso('Conectado. Esperando a transmissão começar...'));
+    c.on('open', () => aviso('Conectado ao sinalizador. Negociando conexão direta...'));
     c.on('close', () => {
       v.hidden = true;
       $('som').hidden = true;
@@ -218,7 +217,11 @@ function assistir() {
   peer.on('open', conectar);
   peer.on('call', (call) => {
     call.answer(undefined, { sdpTransform: comBandaInicial });
+    const avisoTimeout = setTimeout(() => {
+      if (v.hidden) aviso('Ainda conectando. Verifique se o anfitrião iniciou a transmissão e se ambos estão com internet estável.');
+    }, 18000);
     call.on('stream', (s) => {
+      clearTimeout(avisoTimeout);
       v.srcObject = s;
       v.hidden = false;
       $('som').hidden = s.getAudioTracks().length === 0;
@@ -227,7 +230,7 @@ function assistir() {
   });
   peer.on('error', (e) => {
     if (e.type === 'peer-unavailable') {
-      aviso('Esperando o anfitrião abrir a sala...');
+      aviso('Aguardando o anfitrião abrir a sala...');
       tentarDeNovo();
     } else {
       aviso('Erro de conexão: ' + e.type);
